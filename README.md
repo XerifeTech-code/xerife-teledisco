@@ -32,6 +32,7 @@
 - [Recursos](#recursos)
 - [Tour com imagens](#tour-com-imagens)
 - [Como funciona por dentro](#como-funciona-por-dentro)
+- [Chave oficial do Telegram (API)](#chave-oficial-do-telegram-api)
 - [Perguntas frequentes](#perguntas-frequentes)
 - [Compilar a partir do código](#compilar-a-partir-do-código)
 - [Estrutura do projeto](#estrutura-do-projeto)
@@ -110,7 +111,31 @@ Explorador do Windows ──► T: (WinFsp + rclone, cache local)
 - Leitura sob demanda: abrir um vídeo não baixa o arquivo inteiro. Para ícones e miniaturas, só o começo do arquivo é lido (e o pedaço do ícone nos `.exe`).
 - O servidor local só aceita conexões de `127.0.0.1` com um token aleatório a cada montagem.
 
+## Chave oficial do Telegram (API)
+
+O Xerife TeleDisco é construído sobre a **API oficial do Telegram**, a mesma que o próprio Telegram disponibiliza publicamente para desenvolvedores criarem aplicativos (é assim que existem clientes alternativos, bots e ferramentas de backup).
+
+Para usar essa API, o Telegram exige que cada aplicativo seja **registrado** no portal oficial de desenvolvedores, o [my.telegram.org](https://my.telegram.org) (*API development tools*). No registro, o Telegram fornece ao aplicativo uma chave própria, formada por dois valores:
+
+| Valor | O que é |
+|---|---|
+| `api_id` | número que identifica o aplicativo perante o Telegram |
+| `api_hash` | código secreto que acompanha o `api_id` |
+
+O Xerife TeleDisco tem a **sua própria chave oficial**, registrada no my.telegram.org em nome do aplicativo "Xerife TeleDisco". Na prática, isso significa que:
+
+- **A conexão é direta e oficial:** o programa conversa com os servidores do Telegram pelo protocolo oficial (MTProto, via a biblioteca [GramJS](https://github.com/gram-js/gramjs)), sem nenhum servidor intermediário.
+- **Ele não se passa por outro aplicativo:** não usa chaves de aplicativos oficiais do Telegram (Android, iPhone, Desktop), o que é proibido pelos termos e pode levar ao bloqueio de contas.
+- **A chave identifica o programa, não você:** ela não dá acesso a nenhuma conta. Cada pessoa entra com a própria conta (QR Code ou código do Telegram), e a sessão criada fica só no computador dela. No celular, em **Configurações › Dispositivos**, o login aparece como um dispositivo conectado e pode ser encerrado a qualquer momento.
+- **Ela vai embutida nos `.exe` da página de Releases**, por isso quem baixa o programa só precisa fazer o login, sem configurar nada.
+
+**Por que a chave não está neste repositório?** Os termos da API pedem que cada desenvolvedor mantenha o `api_hash` do seu aplicativo em sigilo. Se a chave ficasse pública, qualquer pessoa poderia usá-la em outros programas, e um uso abusivo poderia fazer o Telegram bloqueá-la, deixando o TeleDisco de todos sem funcionar. Por isso o arquivo `src/chave-api.dat` fica fora do git: quem compila a partir do código registra o próprio aplicativo no my.telegram.org e grava a sua chave (veja [Compilar a partir do código](#compilar-a-partir-do-código)).
+
+> O Xerife TeleDisco usa a API oficial, mas não é um aplicativo feito pelo Telegram nem afiliado a ele.
+
 ## Perguntas frequentes
+
+**É oficial? É seguro para a minha conta?** O programa usa a API oficial do Telegram com uma chave própria, registrada no portal de desenvolvedores do Telegram (veja [Chave oficial do Telegram](#chave-oficial-do-telegram-api)). Ele não é um app do Telegram, mas conecta do jeito que o Telegram permite e documenta.
 
 **É grátis?** Sim. O espaço vem da sua conta do Telegram, que também é gratuita. Não precisa de Premium.
 
