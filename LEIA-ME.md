@@ -1,4 +1,4 @@
-# Xerife TeleDisco — notas de desenvolvimento (v0.9.3)
+# Xerife TeleDisco — notas de desenvolvimento (v0.10.0 beta)
 
 Visão geral, download, prints e como compilar: veja o [README.md](README.md).
 
@@ -22,6 +22,7 @@ Visão geral, download, prints e como compilar: veja o [README.md](README.md).
 
 ## Histórico
 
+- **0.10.0 beta** (06/12/2026) — **envio direto**: rclone com `--vfs-cache-mode=off` (testado: Explorador, copy, robocopy, Copy-Item e CopyFileEx funcionam; "minimal" grava tudo no disco porque o Windows abre para leitura+escrita) e o servidor manda o PUT em fluxo para o Telegram (`novoEnvio` em `telegram.js`: SaveFilePart/SaveBigFilePart de 512 KB, 6 em paralelo, sem arquivo temporário; sem Content-Length usa `-1` até o último pedaço). Opção "Com cache no disco" (modo antigo, full) com tamanho e **pasta do cache** escolhíveis; cache de carregamento com tamanho escolhível (0 a 10 GB). **Criptografia opcional** (`src/cifra.js`): AES-256-CTR por arquivo, chave-mestra embrulhada pela senha (scrypt + GCM) em `meta.cifra` do índice, chave guardada no PC via DPAPI (`chaveCifra`); nome no Telegram aleatório `.tdc` e legenda `🔒`. **Agenda da sincronização**: intervalo (5 min a 24 h) ou horário fixo diário. Login salvo mais robusto: segredo que falha ao decifrar é preservado no arquivo, `config.json.bak`, e cifra local AES-GCM se o DPAPI faltar. Aviso de versão de testes no app, README e release. Teste novo `test-envio-cifra.js`.
 - **0.9.3** (04/12/2026) — lista "Pastas = canais privados" com nome e status alinhados (CSS `.conv` em `div`). Publicação no GitHub: README com prints, LICENCA.txt, licença do rclone em `vendor/`.
 - **0.2.4** (27/11/2026) — lê a chave no layout novo do my.telegram.org; se o app já existe não tenta criar de novo (só 1 por conta); a janela lê o texto da página e fecha sozinha; salva dadosmytg-pagina.txt se não achar a chave (diagnóstico).
 - **0.3.0** (28/11/2026) — chave do app embutida em src/chave-api.dat (não vai para o repositório): o app abre direto no login por QR Code/telefone, sem tela de ativação; leitor da página /apps também lê data-value.

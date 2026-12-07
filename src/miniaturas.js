@@ -165,11 +165,19 @@ class Miniaturas {
         else if ((m = /^R (\d+)/.exec(linha))) { marcar(Number(m[1])); this.onChange(); }
       }
     });
+    let acordar = null;
     const vigia = setInterval(() => {
-      if (Date.now() - ultimo > SEM_RESPOSTA) { this.log('Miniaturas: arquivo demorou demais, pulando:', this.atual || ''); marcar(atual); this._matar(); }
+      if (Date.now() - ultimo <= SEM_RESPOSTA) return;
+      clearInterval(vigia);
+      const i = Math.max(atual, 0);
+      this.log('Miniaturas: arquivo demorou demais, pulando:', (lote[i] && lote[i].path) || '?');
+      marcar(i);
+      this._matar();
+      // um processo preso numa leitura da unidade pode demorar a sair: segue a vida depois de 30 s
+      setTimeout(() => acordar && acordar(), 30000);
     }, 10000);
     proc.on('error', () => {});
-    await new Promise((r) => proc.on('exit', r));
+    await new Promise((r) => { acordar = r; proc.on('exit', r); });
     clearInterval(vigia);
     if (this.proc === proc) this.proc = null;
     this.atual = null;

@@ -32,6 +32,39 @@ async function freeLetters(skip) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * O rclone cria uma pasta de cache por montagem (o endereço muda a cada vez), e as antigas nunca eram
+ * reaproveitadas: em versões anteriores isso enchia o disco C:. Apaga as pastas antigas que não têm
+ * nenhum envio pendente ("Dirty"). Devolve {apagados, bytes, mantidas}.
+ */
+async function limparCacheAntigo(cacheDir, manter) {
+  const fsp = fs.promises;
+  const r = { apagados: 0, bytes: 0, mantidas: 0 };
+  const meta = path.join(cacheDir, 'vfsMeta'), dados = path.join(cacheDir, 'vfs');
+  let pastas = [];
+  try { pastas = await fsp.readdir(dados); } catch { return r; }
+  const tamanho = async (d) => { let t = 0; try { for (const e of await fsp.readdir(d, { withFileTypes: true, recursive: true })) if (e.isFile()) { try { t += (await fsp.stat(path.join(e.parentPath || e.path, e.name))).size; } catch {} } } catch {} return t; };
+  const temPendente = async (d) => {
+    try {
+      for (const e of await fsp.readdir(d, { withFileTypes: true, recursive: true })) {
+        if (!e.isFile()) continue;
+        const txt = await fsp.readFile(path.join(e.parentPath || e.path, e.name), 'utf8').catch(() => '');
+        if (/"Dirty":\s*true/.test(txt)) return true;
+      }
+    } catch {}
+    return false;
+  };
+  for (const p of pastas) {
+    if (manter && p === manter) continue;
+    if (await temPendente(path.join(meta, p))) { r.mantidas++; continue; }
+    r.bytes += await tamanho(path.join(dados, p));
+    await fsp.rm(path.join(dados, p), { recursive: true, force: true }).catch(() => {});
+    await fsp.rm(path.join(meta, p), { recursive: true, force: true }).catch(() => {});
+    r.apagados++;
+  }
+  return r;
+}
+
 class Mounter {
   constructor({ rclonePath, cacheDir, log }) {
     this.rclonePath = rclonePath;
@@ -46,25 +79,24 @@ class Mounter {
 
   hasRclone() { return fs.existsSync(this.rclonePath); }
 
-  async mount({ letter, port, token, label, cacheSizeGB }) {
+  async mount({ letter, port, token, label, cacheSizeGB, comCache }) {
     letter = String(letter || 'T').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1) || 'T';
     if (await driveExists(letter)) throw new Error(`A letra ${letter}: já está em uso. Escolha outra.`);
-    if (this.hasRclone() && winfspInstalled()) return this._mountRclone({ letter, port, token, label, cacheSizeGB });
+    if (this.hasRclone() && winfspInstalled()) return this._mountRclone({ letter, port, token, label, cacheSizeGB, comCache });
     if (!winfspInstalled()) this.log('WinFsp não encontrado — usando modo nativo do Windows (limite de 50 MB por arquivo).');
     return this._mountNetUse({ letter, port });
   }
 
-  async _mountRclone({ letter, port, token, label, cacheSizeGB }) {
+  async _mountRclone({ letter, port, token, label, cacheSizeGB, comCache }) {
     fs.mkdirSync(this.cacheDir, { recursive: true });
     const args = [
       'mount', ':webdav:', `${letter}:`,
       `--webdav-url=http://127.0.0.1:${port}/`,
       `--webdav-bearer-token=${token}`,
       '--webdav-vendor=other',
-      '--vfs-cache-mode=full',
-      `--vfs-cache-max-size=${cacheSizeGB || 10}G`,
-      '--vfs-cache-max-age=168h',
-      '--vfs-write-back=3s',
+      // Padrão: envio direto (cache desligado). A cópia do Windows vai direto para o Telegram, sem gravar
+      // nada no disco local. "Com cache" (opção) guarda cópias no disco e permite editar arquivos na unidade.
+      ...(comCache ? ['--vfs-cache-mode=full', `--vfs-cache-max-size=${cacheSizeGB || 10}G`, '--vfs-cache-max-age=168h', '--vfs-write-back=3s'] : ['--vfs-cache-mode=off']),
       '--vfs-read-chunk-size=16M',
       '--vfs-read-chunk-size-limit=256M',
       '--buffer-size=1M', // ícones/miniaturas leem pouco: não puxar 16 MB adiantados de cada arquivo
@@ -81,11 +113,13 @@ class Mounter {
       '--no-checksum',
       `--config=${this._emptyConf()}`,
     ];
-    this.log('Montando com rclone em', `${letter}:`);
+    this.log('Montando com rclone em', `${letter}:`, comCache ? '(com cache no disco)' : '(envio direto, sem cache no disco)');
     const proc = spawn(this.rclonePath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     this.proc = proc;
     let lastErr = '';
-    const onData = (d) => { const s = d.toString().trim(); if (s) { lastErr = s; this.log('[rclone]', s); } };
+    // avisos normais do modo direto (o Windows tenta reservar o tamanho do arquivo antes de copiar)
+    const RUIDO = /can't change size without --vfs-cache-mode|is recommended for this remote|symlinks not supported|have no hashes in common/i;
+    const onData = (d) => { for (const s of d.toString().split(/\r?\n/).map((x) => x.trim()).filter(Boolean)) { if (RUIDO.test(s)) continue; lastErr = s; this.log('[rclone]', s); } };
     proc.stdout.on('data', onData);
     proc.stderr.on('data', onData);
     let exited = false;
@@ -125,4 +159,4 @@ class Mounter {
   }
 }
 
-module.exports = { Mounter, winfspInstalled, freeLetters, driveExists };
+module.exports = { Mounter, winfspInstalled, freeLetters, driveExists, limparCacheAntigo };

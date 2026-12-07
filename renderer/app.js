@@ -92,7 +92,9 @@ function render(s) {
   const mi = s.miniaturas;
   $('infoMiniaturas').textContent = !mi || !mi.ligado ? 'Desligado.' : !s.mounted ? 'Começa quando a unidade estiver montada.'
     : mi.total ? `${mi.feitos.toLocaleString('pt-BR')} de ${mi.total.toLocaleString('pt-BR')} prontos${mi.rodando ? ' — preparando...' : mi.feitos >= mi.total ? ' ✓' : ''}` : (mi.ativo ? 'Começando...' : '');
-  $('infoPrevias').textContent = s.previas ? `Em uso: ${fmt(s.previas.bytes)} (${s.previas.arquivos.toLocaleString('pt-BR')} prévias)` : '';
+  $('infoPrevias').textContent = s.previas ? `Em uso: ${fmt(s.previas.bytes)} de ${fmt(s.previas.limite)} (${s.previas.arquivos.toLocaleString('pt-BR')} prévias)` : (s.cachePreviasMB === 0 ? 'Desligado: nada é guardado no disco.' : '');
+  $('infoPastaCache').textContent = s.pastaCache || '';
+  renderCifra(s.cifra);
 
   const at = $('atividade');
   if (!s.activity.length) at.innerHTML = '<p class="vazio">Nenhuma transferência agora.</p>';
@@ -181,6 +183,10 @@ $('btWinfsp').onclick = async () => { toast('Instalando o WinFsp... confirme a p
 $('btDesmontar').onclick = () => chamar($('btDesmontar'), 'desmontar');
 $('letra').addEventListener('focus', () => api.letras());
 
+let pastaCacheEscolhida; // undefined = não mudou; '' = padrão
+const modoEscolhido = () => (document.querySelector('input[name=modoEnvio]:checked') || {}).value || 'direto';
+const atualizaModo = () => $('lblCache').classList.toggle('oculto', modoEscolhido() !== 'cache');
+document.querySelectorAll('input[name=modoEnvio]').forEach((r) => r.addEventListener('change', atualizaModo));
 async function carregarOpcoes() {
   const o = await chamar(null, 'opcoes');
   if (!o) return;
@@ -188,9 +194,57 @@ async function carregarOpcoes() {
   $('optAutoStart').checked = o.autoStart;
   $('optCache').value = o.cacheSizeGB;
   $('optMiniaturas').checked = o.miniaturas;
+  document.querySelectorAll('input[name=modoEnvio]').forEach((r) => { r.checked = r.value === o.modoEnvio; });
+  const sel = $('optPrevias');
+  if (![...sel.options].some((x) => Number(x.value) === o.cachePreviasMB)) sel.add(new Option(`${o.cachePreviasMB} MB`, String(o.cachePreviasMB)));
+  sel.value = String(o.cachePreviasMB);
+  pastaCacheEscolhida = undefined;
+  $('infoPastaCache').textContent = o.pastaCache;
+  atualizaModo();
 }
+$('btPastaCache').onclick = async () => {
+  const p = await chamar($('btPastaCache'), 'escolherPastaCache');
+  if (p) { pastaCacheEscolhida = p; $('infoPastaCache').textContent = p + '  (clique em Salvar)'; }
+};
+$('btPastaPadrao').onclick = () => { pastaCacheEscolhida = ''; $('infoPastaCache').textContent = 'Pasta padrão (clique em Salvar)'; };
 $('btSalvarOpc').onclick = async () => {
-  if (await chamar($('btSalvarOpc'), 'salvarOpcoes', { autoMount: $('optAutoMount').checked, autoStart: $('optAutoStart').checked, cacheSizeGB: Number($('optCache').value), miniaturas: $('optMiniaturas').checked })) toast('Opções salvas.');
+  const o = { autoMount: $('optAutoMount').checked, autoStart: $('optAutoStart').checked, cacheSizeGB: Number($('optCache').value), miniaturas: $('optMiniaturas').checked, modoEnvio: modoEscolhido(), cachePreviasMB: Number($('optPrevias').value) };
+  if (pastaCacheEscolhida !== undefined) o.pastaCache = pastaCacheEscolhida;
+  const r = await chamar($('btSalvarOpc'), 'salvarOpcoes', o);
+  if (!r) return;
+  pastaCacheEscolhida = undefined;
+  toast(r.remontar === 'feito' ? 'Opções salvas. A unidade foi remontada com o novo modo.' : r.remontar === 'depois' ? 'Opções salvas. O novo modo vale quando os envios terminarem e a unidade for montada de novo.' : 'Opções salvas.');
+  carregarOpcoes();
+};
+
+// ---------- criptografia opcional ----------
+function renderCifra(c) {
+  if (!c) return;
+  $('cifraNova').classList.toggle('oculto', c.existe);
+  $('cifraDesbloq').classList.toggle('oculto', !c.precisaSenha);
+  $('cifraAtiva').classList.toggle('oculto', !(c.existe && c.desbloqueada));
+  if (document.activeElement !== $('optCifrar')) $('optCifrar').checked = c.ligado;
+  $('cifraStatus').textContent = !c.existe ? 'Desligada.'
+    : c.precisaSenha ? 'Esta conta tem arquivos cifrados. Digite a senha para abri-los neste computador.'
+    : c.ligado ? '🔒 Ligada: os próximos arquivos enviados vão cifrados.' : 'Desligada para os próximos envios (os arquivos já cifrados continuam abrindo).';
+}
+const limpaSenhas = () => ['cifraSenha1', 'cifraSenha2', 'cifraSenhaDesbloq', 'cifraAtual', 'cifraNova1', 'cifraNova2'].forEach((id) => { $(id).value = ''; });
+$('btCifraLigar').onclick = async () => {
+  if ($('cifraSenha1').value.length < 6) return toast('A senha precisa ter pelo menos 6 caracteres.', true);
+  if ($('cifraSenha1').value !== $('cifraSenha2').value) return toast('As duas senhas não são iguais.', true);
+  if (!confirm('Anote essa senha em um lugar seguro. Se esquecer, ninguém consegue abrir os arquivos cifrados. Ligar a criptografia?')) return;
+  if (await chamar($('btCifraLigar'), 'cifraLigar', $('cifraSenha1').value)) { limpaSenhas(); toast('Criptografia ligada.'); }
+};
+$('btCifraDesbloq').onclick = async () => {
+  if (await chamar($('btCifraDesbloq'), 'cifraDesbloquear', $('cifraSenhaDesbloq').value)) { limpaSenhas(); toast('Senha aceita: os arquivos cifrados já abrem aqui.'); }
+};
+$('optCifrar').onchange = async () => {
+  const r = await chamar(null, $('optCifrar').checked ? 'cifraLigar' : 'cifraDesligar', '');
+  if (r) toast($('optCifrar').checked ? 'Os próximos arquivos vão cifrados.' : 'Criptografia desligada para os próximos envios.');
+};
+$('btCifraTrocar').onclick = async () => {
+  if ($('cifraNova1').value !== $('cifraNova2').value) return toast('As duas senhas novas não são iguais.', true);
+  if (await chamar($('btCifraTrocar'), 'cifraTrocar', $('cifraAtual').value, $('cifraNova1').value)) { limpaSenhas(); toast('Senha trocada.'); }
 };
 $('btBackup').onclick = async () => { if (await chamar($('btBackup'), 'backup')) toast('Índice salvo no canal.'); };
 $('btDados').onclick = () => api.abrirDados();
@@ -214,6 +268,15 @@ function renderSync(sy) {
   $('syncBarra').classList.toggle('oculto', !sy.rodando);
   $('btSincronizar').disabled = !!sy.rodando;
   if (document.activeElement !== $('optSyncAuto')) $('optSyncAuto').checked = sy.auto;
+  if (!agendaMexida) {
+    $('syncModo').value = sy.modo;
+    const si = $('syncIntervalo');
+    if (![...si.options].some((x) => Number(x.value) === sy.intervaloMin)) si.add(new Option(`${sy.intervaloMin} minutos`, String(sy.intervaloMin)));
+    si.value = String(sy.intervaloMin);
+    $('syncHorario').value = sy.horario;
+    atualizaAgenda();
+  }
+  $('syncProxima').textContent = !sy.auto ? 'Sincronização automática desligada.' : !sy.marcadas ? 'Marque pelo menos uma conversa para a sincronização automática funcionar.' : sy.proxima ? `Próxima sincronização: ${quando(Math.max(sy.proxima, Date.now()))}` : '';
   desenharPastas(sy.pastas || []);
 }
 let pastasAssin = '';
@@ -270,6 +333,16 @@ $('btMarcarMeus').onclick = () => { if (!conversas) return; conversas.forEach((c
 $('btDesmarcar').onclick = () => { if (!conversas) return; conversas.forEach((c) => { c.on = false; }); desenharConversas(); };
 $('btSalvarConv').onclick = async () => { if (conversas && await chamar($('btSalvarConv'), 'salvarSync', { conversas: escolha() })) toast('Escolha salva.'); };
 $('optSyncAuto').onchange = () => chamar(null, 'salvarSync', { conversas: [], auto: $('optSyncAuto').checked });
+let agendaMexida = false;
+function atualizaAgenda() {
+  $('lblIntervalo').classList.toggle('oculto', $('syncModo').value !== 'intervalo');
+  $('lblHorario').classList.toggle('oculto', $('syncModo').value !== 'horario');
+}
+for (const id of ['syncModo', 'syncIntervalo', 'syncHorario']) $(id).addEventListener('input', () => { agendaMexida = true; atualizaAgenda(); });
+$('btSalvarAgenda').onclick = async () => {
+  const r = await chamar($('btSalvarAgenda'), 'salvarSync', { conversas: [], auto: $('optSyncAuto').checked, modo: $('syncModo').value, intervaloMin: Number($('syncIntervalo').value), horario: $('syncHorario').value });
+  if (r) { agendaMexida = false; toast($('syncModo').value === 'horario' ? `Agenda salva: todo dia às ${$('syncHorario').value}.` : 'Agenda salva.'); }
+};
 $('btSincronizar').onclick = async () => {
   if (conversas && !(await chamar($('btSincronizar'), 'salvarSync', { conversas: escolha() }))) return;
   if (conversas && !conversas.some((c) => c.on)) return toast('Marque pelo menos uma conversa.', true);

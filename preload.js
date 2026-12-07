@@ -29,5 +29,10 @@ contextBridge.exposeInMainWorld('api', {
   abrirDados: call('abrirDados'),
   opcoes: call('opcoes'),
   salvarOpcoes: call('salvarOpcoes'),
+  escolherPastaCache: call('escolherPastaCache'),
+  cifraLigar: call('cifraLigar'),
+  cifraDesligar: call('cifraDesligar'),
+  cifraDesbloquear: call('cifraDesbloquear'),
+  cifraTrocar: call('cifraTrocar'),
   aoMudarEstado: (fn) => ipcRenderer.on('estado', (_e, s) => fn(s)),
 });

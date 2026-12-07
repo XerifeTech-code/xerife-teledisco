@@ -10,7 +10,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/vers%C3%A3o-0.9.3-22E1FF?style=for-the-badge" alt="Versão 0.9.3">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-0.10.0%20beta-22E1FF?style=for-the-badge" alt="Versão 0.10.0 beta">
+  <img src="https://img.shields.io/badge/status-em%20testes-FF4D7D?style=for-the-badge" alt="Em testes">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2B2B2B?style=for-the-badge&logo=windows" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/idioma-pt--BR-3DFF9A?style=for-the-badge" alt="Português do Brasil">
   <img src="https://img.shields.io/badge/pre%C3%A7o-gr%C3%A1tis-FFD34D?style=for-the-badge" alt="Grátis">
@@ -21,6 +22,14 @@
   <a href="../../releases/latest/download/Xerife-TeleDisco-Portatil.exe"><b>⬇ Baixar a versão portátil</b></a> &nbsp;·&nbsp;
   <a href="https://www.youtube.com/@xerifetech">▶ Canal Xerife Tech</a>
 </p>
+
+> [!WARNING]
+> ### ⚠️ Versão beta: teste com arquivos que você pode perder
+> O TeleDisco ainda está dando os primeiros passos. Esta é uma das **primeiras versões** e ela **ainda está em fase de testes**, então pode ter erros que ninguém encontrou ainda.
+>
+> **Regra de ouro: só coloque aqui o que você teria coragem de perder.** Nada de fotos de família, documentos pessoais, trabalhos ou o único backup de alguma coisa. Teste com cópias e com arquivos sem importância, e guarde o que é importante em outro lugar também.
+>
+> Use, teste, conte o que achou e ajude a deixar ele pronto para o dia a dia. Quando ele sair do beta, este aviso some.
 
 ![Xerife TeleDisco: Telegram vira um HD ilimitado no seu PC](docs/imagens/00-capa.png)
 
@@ -67,13 +76,16 @@ O Telegram não limita o espaço total que você guarda, só o tamanho de cada a
 
 - **Login fácil:** QR Code (padrão) ou número de telefone, com suporte a verificação em duas etapas. Nada de cadastro ou chave para configurar.
 - **Login salvo:** entra sozinho ao abrir e depois de reiniciar o PC; sem internet, continua tentando sem perder o login.
-- **Unidade no Explorador:** letra à sua escolha, montada automaticamente, com cache local dos arquivos abertos.
+- **Unidade no Explorador:** letra à sua escolha, montada automaticamente.
+- **Envio direto, sem encher o disco C: (novo):** ao copiar para a unidade, o arquivo vai direto para o Telegram, sem cópia temporária nem cache no seu disco. Pode demorar mais, mas não ocupa espaço. Quem preferir pode ligar o modo **Com cache no disco** (cópia rápida e edição direta de arquivos) e escolher o tamanho e a pasta do cache, inclusive em outro disco.
+- **Criptografia opcional (nova):** ligando em Opções, cada arquivo é cifrado no seu PC (AES-256) antes de ir para o Telegram. Lá fica só um arquivo embaralhado com nome aleatório: ninguém abre, nem o próprio Telegram. Só abre pelo TeleDisco, com a sua conta e a sua senha.
+- **Agenda de sincronização (nova):** sincronize a cada 5 minutos até 1 vez por dia, ou todo dia no horário que você escolher.
 - **Arquivos de qualquer tamanho:** divididos em partes de até 2 GB sem você perceber.
 - **Mover, renomear e copiar sem reenviar nada:** só o índice muda.
 - **Sincronizar o que já está no Telegram:** traz arquivos de Mensagens Salvas, grupos e canais, organizados em Fotos, Vídeos, Músicas, Documentos, Programas, Compactados e Outros, sem ocupar espaço extra.
 - **Pastas = canais privados:** cada pasta criada na unidade vira um canal privado, e cada canal privado criado no celular vira uma pasta. Funciona nos dois sentidos, inclusive renomear.
 - **Vários computadores:** entre com a mesma conta em outro PC e a unidade aparece igual; as mudanças são mescladas, sem um PC apagar o trabalho do outro.
-- **Ícones e miniaturas rápidos:** cache de carregamento e pré-carregamento em segundo plano das miniaturas de fotos, vídeos, PDFs, documentos e dos ícones de programas.
+- **Ícones e miniaturas rápidos:** cache de carregamento (você escolhe o tamanho, de desligado a 10 GB) e pré-carregamento em segundo plano das miniaturas de fotos, vídeos, PDFs, documentos e dos ícones de programas.
 - **Bandeja do sistema:** fechar a janela não desmonta; o app fica rodando quietinho.
 - **Registro em arquivo** (`registro.log`) para diagnóstico.
 
@@ -86,9 +98,11 @@ O Telegram não limita o espaço total que você guarda, só o tamanho de cada a
 | ![Entrando com o login salvo](docs/imagens/04-login-salvo.png) | ![Conversas para sincronizar](docs/imagens/05-sincronizar-conversas.png) |
 | **Login salvo:** nas próximas vezes entra sozinho. | **Sincronizar:** escolha de onde trazer seus arquivos. |
 | ![Pastas que viram canais privados](docs/imagens/06-pastas-canais.png) | ![Opções de cache e miniaturas](docs/imagens/07-opcoes-miniaturas.png) |
-| **Pastas = canais privados**, com "Trazer de volta". | **Opções:** cache, miniaturas, iniciar com o Windows. |
-
-![Registro do que o programa está fazendo](docs/imagens/08-registro.png)
+| **Pastas = canais privados**, com "Trazer de volta". | **Opções:** tamanho do cache, pasta do cache e miniaturas. |
+| ![Envio direto ou com cache](docs/imagens/10-opcoes-envio-direto.png) | ![Criptografia opcional](docs/imagens/11-opcoes-criptografia.png) |
+| **Envio direto:** a cópia vai direto ao Telegram, sem cache no C:. | **Criptografia opcional:** só abre com a sua senha. |
+| ![Agenda de sincronização](docs/imagens/12-sincronizar-agenda.png) | ![Registro do que o programa está fazendo](docs/imagens/08-registro.png) |
+| **Agenda:** a cada intervalo ou todo dia no horário escolhido. | **Registro:** tudo o que o programa está fazendo. |
 
 > As imagens usam dados de exemplo.
 
@@ -97,7 +111,7 @@ O Telegram não limita o espaço total que você guarda, só o tamanho de cada a
 ![Diagrama: Explorador, unidade local com rclone e WinFsp, motor do TeleDisco e canal privado no Telegram](docs/imagens/09-como-funciona.png)
 
 ```
-Explorador do Windows ──► T: (WinFsp + rclone, cache local)
+Explorador do Windows ──► T: (WinFsp + rclone; envio direto, sem cache no disco)
                               │ WebDAV em 127.0.0.1 (porta aleatória + token)
                               ▼
                      servidor próprio (src/webdav.js)
@@ -107,6 +121,8 @@ Explorador do Windows ──► T: (WinFsp + rclone, cache local)
 ```
 
 - Cada arquivo vira uma mensagem (documento) no canal privado; acima de 1,9 GB é dividido em partes.
+- **Envio em fluxo:** os bytes que o Windows copia vão sendo mandados ao Telegram em pedaços de 512 KB, vários ao mesmo tempo, sem arquivo temporário. Só depois que o Telegram confirma é que o arquivo entra no índice.
+- **Criptografia (opcional):** AES-256-CTR por arquivo, com chave-mestra aleatória. No índice vai só a chave "embrulhada" pela sua senha (scrypt + AES-256-GCM); no PC, ela fica protegida pelo Windows (DPAPI). O modo CTR permite abrir qualquer trecho (vídeo, miniatura) sem baixar o arquivo inteiro.
 - O **índice** fica em `dados\indice.json` e também no canal (mensagem fixada). Num PC novo, o app acha o canal e restaura o índice; com dois PCs, os índices são mesclados em 3 vias.
 - Leitura sob demanda: abrir um vídeo não baixa o arquivo inteiro. Para ícones e miniaturas, só o começo do arquivo é lido (e o pedaço do ícone nos `.exe`).
 - O servidor local só aceita conexões de `127.0.0.1` com um token aleatório a cada montagem.
@@ -144,6 +160,10 @@ O Xerife TeleDisco tem a **sua própria chave oficial**, registrada no my.telegr
 **Se eu desinstalar, perco os arquivos?** Não. Tudo continua no seu Telegram; instale de novo, entre com a mesma conta e a unidade volta igual.
 
 **Para que não serve?** Para arquivos que mudam o tempo todo (banco de dados, jogo instalado). Use para guardar e consultar: fotos, vídeos, documentos, instaladores, cursos e backups.
+
+**Por que a cópia para a unidade ficou mais lenta?** Desde a versão 0.10 a cópia vai **direto** para o Telegram, sem passar por cache no disco C:. A barra de cópia do Windows mostra a velocidade real do envio. Se preferir a cópia rápida (com cache no disco), escolha **Opções › Com cache no disco**.
+
+**E se eu esquecer a senha da criptografia?** Os arquivos cifrados não podem ser recuperados por ninguém, nem pela Xerife Tech. Por isso ela é opcional e vem desligada. Anote a senha em lugar seguro.
 
 **Precisa do WinFsp?** Ele já vem junto. Sem ele o app usa o modo nativo do Windows, limitado a 50 MB por arquivo.
 
@@ -183,6 +203,7 @@ npm install
 | `src/mount.js` | montagem com rclone + WinFsp (ou `net use`) |
 | `src/sync.js`, `src/pastas.js` | sincronização de conversas e pastas = canais privados |
 | `src/previas.js`, `src/miniaturas.js` | cache de carregamento e pré-carregador de ícones/miniaturas |
+| `src/cifra.js` | criptografia opcional dos arquivos (cofre da chave com senha, AES-256) |
 | `test/` | testes automáticos (`npm test`) |
 | `build/` | ícone, script do instalador (WinFsp) e gravador da chave |
 | `docs/imagens/` | imagens deste README |
@@ -192,10 +213,11 @@ Regra importante de código: nunca use `fs.*Sync` em letras de unidade no proces
 ## Segurança e privacidade
 
 - **Cada pessoa usa a própria conta.** Canal, índice e sessão ficam só no computador e na conta de quem usa.
-- **Sessão cifrada pelo Windows** (DPAPI, via `safeStorage` do Electron). Perdeu o PC? Encerre a sessão no celular em Configurações › Dispositivos.
+- **Sessão cifrada pelo Windows** (DPAPI, via `safeStorage` do Electron), com cópia de segurança do arquivo de configuração. Perdeu o PC? Encerre a sessão no celular em Configurações › Dispositivos.
+- **Criptografia opcional dos arquivos** com senha sua: nem o Telegram consegue abrir o conteúdo.
 - **O programa nunca pede a senha da sua conta**, só o código do Telegram ou a senha de duas etapas, se você tiver.
 - **Sem telemetria** e sem servidor da Xerife Tech no meio: o PC fala direto com o Telegram.
-- Use com bom senso: o Telegram não foi criado como serviço de backup. Mantenha cópia do que é insubstituível em mais de um lugar.
+- **Versão beta:** o TeleDisco ainda está em testes. Não use como único lugar dos seus arquivos importantes. O Telegram também não foi criado como serviço de backup: mantenha cópia do que é insubstituível em mais de um lugar.
 
 ## Licença e créditos
 

@@ -102,6 +102,8 @@ function mesclarMeta(base, local, remoto) {
     chats[k] = esc;
   }
   out.sync = { ...(remoto?.sync || {}), ...(local?.sync || {}), chats };
+  // chave de criptografia: vale a mais nova (troca de senha feita em outro PC)
+  if (local?.cifra || remoto?.cifra) out.cifra = (local?.cifra?.at || 0) >= (remoto?.cifra?.at || 0) ? (local?.cifra || remoto.cifra) : remoto.cifra;
   // pastas = canais: junta por canal (a mais recente vence; lastId = maior)
   const porCanal = new Map();
   for (const lado of [base?.pastas, remoto?.pastas, local?.pastas]) {
@@ -136,7 +138,7 @@ function mesclarIndices(base, local, remoto) {
   const meta = mesclarMeta(base?.meta, local?.meta, remoto?.meta);
   const nodes = [...out.values()];
   let igual = nodes.length === R.size && nodes.every((n) => assinatura(R.get(keyOf(n.path))) === assinatura(n));
-  if (igual) igual = JSON.stringify(meta.sync?.chats || {}) === JSON.stringify(remoto?.meta?.sync?.chats || {}) && JSON.stringify(meta.pastas || {}) === JSON.stringify(remoto?.meta?.pastas || {});
+  if (igual) igual = JSON.stringify(meta.sync?.chats || {}) === JSON.stringify(remoto?.meta?.sync?.chats || {}) && JSON.stringify(meta.pastas || {}) === JSON.stringify(remoto?.meta?.pastas || {}) && JSON.stringify(meta.cifra || null) === JSON.stringify(remoto?.meta?.cifra || null);
   return {
     json: { app: 'xerife-teledisco', version: 1, rev: Math.max(local?.rev || 0, remoto?.rev || 0) + (igual ? 0 : 1), nodes, meta },
     igualAoRemoto: igual,

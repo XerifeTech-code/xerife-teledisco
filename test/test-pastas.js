@@ -21,6 +21,7 @@ class FakeTG {
   async criarCanal(t) { this.chamadasCriar++; await new Promise((r) => setTimeout(r, 20)); return this.novoCanal(t); }
   async renomearCanal(ref, t) { this.canais.get(ref.id).title = t; }
   async uploadFile(local, name, caption, onP, ref) { const d = fs.readFileSync(local); return { msgId: this.postar(ref, name, d, caption), size: d.length }; }
+  novoEnvio({ nome, ref }) { const ch = []; return { escrever: async (b) => { ch.push(Buffer.from(b)); }, concluir: async (caption) => { const d = Buffer.concat(ch); return { msgId: this.postar(ref, nome, d, caption), size: d.length }; }, cancelar() {} }; }
   async deleteMessages(ids, ref) { const b = this._box(ref); ids.forEach((i) => { b.msgs.delete(i); this.apagadas.push((ref ? ref.id : 'tdc') + ':' + i); }); }
   async encaminhar(de, ids, para) { const s = this._box(de), d = this._box(para); return ids.map((i) => { const m = s.msgs.get(i); if (!m) return null; const id = d.n++; d.msgs.set(id, { ...m, id }); return id; }); }
   async mensagensExistem(ref, ids) { const b = this._box(ref); return ids.map((i) => b.msgs.has(i)); }

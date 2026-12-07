@@ -9,12 +9,17 @@ const { StringSession } = require('telegram/sessions');
 const { CustomFile } = require('telegram/client/uploads');
 const { computeCheck } = require('telegram/Password');
 const { Previas } = require('./previas');
+const { aplicarCTR, novoCifrador } = require('./cifra');
+const crypto = require('crypto');
 
 const CHANNEL_TITLE = 'Xerife TeleDisco';
 const CHANNEL_MARK = '#teledisco-v1';
 const INDEX_FILE_NAME = 'teledisco-indice.json';
 const CHUNK = 1024 * 1024; // 1 MiB por requisição (máximo do upload.GetFile)
 const PARALLEL = 4;
+const UP_PARTE = 512 * 1024;            // tamanho de cada pedaço enviado (máximo do Telegram)
+const UP_GRANDE = 10 * 1024 * 1024;     // acima disso o Telegram exige o envio "grande"
+const UP_PARALELO = 6;                  // pedaços enviados ao mesmo tempo
 
 /** Onde ficam os recursos (ícones) de um .exe/.dll: lê o cabeçalho PE do 1º trecho. */
 function regiaoIconesPE(buf) {
@@ -45,7 +50,7 @@ class TelegramStorage {
       connectionRetries: 10,
       autoReconnect: true,
       deviceModel: 'Xerife TeleDisco',
-      appVersion: '0.9.3',
+      appVersion: '0.10.0',
       systemVersion: 'Windows',
     });
     this.client.setLogLevel('error');
@@ -57,6 +62,7 @@ class TelegramStorage {
     this._naFila = new Set();
     this._trabalhando = 0;
     this._regioes = new Map(); // chave -> Set(offsets) de ícones de .exe
+    this.chave = null; // chave-mestra da criptografia (Opções), quando ligada/desbloqueada
   }
 
   sessionString() { return this.client.session.save(); }
@@ -207,6 +213,113 @@ class TelegramStorage {
     });
     this._msgCache.set((ref ? `${ref.type}${ref.id || ''}` : 'tdc') + ':' + msg.id, { msg, at: Date.now() });
     return { msgId: msg.id, size };
+  }
+
+  /**
+   * Envio direto, sem arquivo temporário: os bytes que chegam da unidade vão sendo mandados ao Telegram
+   * em pedaços de 512 KB. 'tamanho' (se conhecido) evita guardar nada; sem ele, guarda até 10 MB na memória.
+   * Retorna {escrever(buf), concluir(caption) -> {msgId, size, cx?}, cancelar()}.
+   */
+  novoEnvio({ nome, tamanho, ref, cifrar, onProgress }) {
+    const tg = this;
+    const fileId = bigInt.randBetween(bigInt(1), bigInt('9223372036854775807'));
+    const cif = cifrar ? novoCifrador(cifrar) : null;
+    const conhecido = Number.isFinite(tamanho) && tamanho >= 0;
+    let grande = conhecido ? tamanho > UP_GRANDE : null; // null = ainda não sabe
+    const totalConhecido = conhecido ? Math.max(1, Math.ceil(tamanho / UP_PARTE)) : -1;
+    let pend = [], pendTam = 0, idx = 0, recebido = 0, enviado = 0, erro = null, cancelado = false;
+    const voando = new Set();
+    const mandar = (i, bytes, total) => {
+      const p = (async () => {
+        for (let t = 0; ; t++) {
+          if (cancelado) throw new Error('Envio cancelado');
+          let sender;
+          try {
+            sender = await tg.client.getSender(tg.client.session.dcId);
+            await sender.send(grande
+              ? new Api.upload.SaveBigFilePart({ fileId, filePart: i, fileTotalParts: total, bytes })
+              : new Api.upload.SaveFilePart({ fileId, filePart: i, bytes }));
+            enviado += bytes.length;
+            if (onProgress) onProgress(enviado);
+            return;
+          } catch (e) {
+            if (e.seconds) { await new Promise((r) => setTimeout(r, Math.min(e.seconds, 60) * 1000)); continue; }
+            if (t < 8) { await new Promise((r) => setTimeout(r, 1000 * (t + 1))); continue; }
+            throw e;
+          }
+        }
+      })();
+      voando.add(p);
+      p.catch((e) => { erro = erro || e; }).finally(() => voando.delete(p));
+      return p;
+    };
+    const juntar = (n) => {
+      const out = Buffer.allocUnsafe(n);
+      let o = 0;
+      while (o < n) {
+        const b = pend[0], take = Math.min(b.length, n - o);
+        b.copy(out, o, 0, take);
+        o += take;
+        if (take === b.length) pend.shift(); else pend[0] = b.subarray(take);
+      }
+      pendTam -= n;
+      return out;
+    };
+    // manda os pedaços completos; no modo "sem tamanho" guarda sempre o último (ele leva o total)
+    const despejar = async (fim) => {
+      const pronto = () => {
+        if (grande === null || pendTam === 0) return false;
+        if (conhecido) return pendTam >= UP_PARTE || fim;
+        return pendTam > UP_PARTE; // sem tamanho: o último pedaço fica para concluir()
+      };
+      while (pronto()) {
+        while (voando.size >= UP_PARALELO) await Promise.race(voando).catch(() => {});
+        if (erro) throw erro;
+        mandar(idx++, juntar(Math.min(UP_PARTE, pendTam)), totalConhecido);
+      }
+    };
+    return {
+      async escrever(buf) {
+        if (erro) throw erro;
+        if (!buf.length) return;
+        if (cif) buf = cif.cifrar(buf);
+        pend.push(Buffer.from(buf)); pendTam += buf.length; recebido += buf.length;
+        if (grande === null && recebido > UP_GRANDE) grande = true;
+        await despejar(false);
+      },
+      async concluir(caption) {
+        if (grande === null) grande = false;
+        await despejar(true);
+        if (!conhecido && pendTam > 0) { // último pedaço: agora o total é conhecido
+          await Promise.all([...voando]).catch(() => {});
+          if (erro) throw erro;
+          const total = idx + 1;
+          await mandar(idx++, juntar(pendTam), grande ? total : -1);
+        }
+        await Promise.all([...voando]).catch(() => {});
+        if (erro) throw erro;
+        if (conhecido && recebido !== tamanho) throw new Error(`Envio incompleto (${recebido} de ${tamanho} bytes)`);
+        const partes = Math.max(idx, 1);
+        if (!recebido) throw new Error('Arquivo vazio não vai para o Telegram');
+        const arq = grande ? new Api.InputFileBig({ id: fileId, parts: partes, name: nome }) : new Api.InputFile({ id: fileId, parts: partes, name: nome, md5Checksum: '' });
+        const ref2 = ref || null;
+        const msg = await tg.client.sendFile(ref2 ? tg._peerDe(ref2) : tg.peer, {
+          file: arq, caption: (caption || '').slice(0, 1000), forceDocument: true,
+          attributes: [new Api.DocumentAttributeFilename({ fileName: nome })],
+        });
+        tg._msgCache.set((ref2 ? `${ref2.type}${ref2.id || ''}` : 'tdc') + ':' + msg.id, { msg, at: Date.now() });
+        return cif ? { msgId: msg.id, size: recebido, cx: cif.iv } : { msgId: msg.id, size: recebido };
+      },
+      cancelar() { cancelado = true; },
+      get recebido() { return recebido; },
+    };
+  }
+
+  /** Decifra (se o arquivo foi enviado com criptografia) um trecho lido no byte 'offset'. */
+  _abrir(part, offset, buf) {
+    if (!part || typeof part !== 'object' || !part.cx) return buf;
+    if (!this.chave) throw Object.assign(new Error('Este arquivo está cifrado. Digite a senha de criptografia em Opções para abrir.'), { code: 'EACCES' });
+    return aplicarCTR(this.chave, part.cx, offset, buf);
   }
 
   async deleteMessages(ids, ref) {
@@ -376,9 +489,10 @@ class TelegramStorage {
   }
 
   async _trecho(part, offset, state) {
-    if (this.previas) { const b = await this.previas.ler(this._chavePrev(part), offset); if (b) { if (offset === 0) this._anotarRegiao(part, b); return b; } }
+    const anotar = (b) => { try { this._anotarRegiao(part, this._abrir(part, 0, b)); } catch {} };
+    if (this.previas) { const b = await this.previas.ler(this._chavePrev(part), offset); if (b) { if (offset === 0) anotar(b); return b; } }
     const buf = await this._getChunk(part, offset, state);
-    if (offset === 0 && this.previas) this._anotarRegiao(part, buf);
+    if (offset === 0 && this.previas) anotar(buf);
     if (this._cacheavel(part, offset)) this.previas.gravar(this._chavePrev(part), offset, buf).catch(() => {});
     return buf;
   }
@@ -438,7 +552,8 @@ class TelegramStorage {
       (async () => {
         const buf = await this._trecho(x.part, x.o, {});
         if (x.o === 0) { // .exe: já busca também o pedaço onde ficam os ícones
-          const extra = this._anotarRegiao(x.part, buf).map((o) => ({ part: x.part, o, k: this._chavePrev(x.part) + '@' + o }))
+          let claro = null; try { claro = this._abrir(x.part, 0, buf); } catch {}
+          const extra = this._anotarRegiao(x.part, claro).map((o) => ({ part: x.part, o, k: this._chavePrev(x.part) + '@' + o }))
             .filter((y) => !this._naFila.has(y.k));
           extra.forEach((y) => this._naFila.add(y.k));
           this._filaPrev = extra.concat(this._filaPrev);
@@ -450,6 +565,7 @@ class TelegramStorage {
   /** Lê bytes [start, end] (inclusivo) de uma parte. Gerador assíncrono de Buffers, com downloads em paralelo. */
   async *readRange(part, start, end) {
     if (end < start) return;
+    if (part && part.cx && !this.chave) this._abrir(part, 0, Buffer.alloc(0)); // erro claro: falta a senha
     const first = Math.floor(start / CHUNK) * CHUNK;
     const offsets = [];
     for (let o = first; o <= end; o += CHUNK) offsets.push(o);
@@ -463,7 +579,7 @@ class TelegramStorage {
     launch();
     while (pending.length) {
       const { o, p } = pending.shift();
-      let buf = await p;
+      let buf = this._abrir(part, o, await p);
       if (++lidos >= 2) paralelo = PARALLEL;
       launch();
       const s = Math.max(start - o, 0);
@@ -506,12 +622,12 @@ class TelegramStorage {
   }
 
   // ---------- Backup do índice dentro do próprio canal ----------
-  async backupIndex(json, tmpDir) {
-    const p = path.join(tmpDir, INDEX_FILE_NAME);
-    fs.writeFileSync(p, JSON.stringify(json));
-    const { msgId } = await this.uploadFile(p, INDEX_FILE_NAME, `${CHANNEL_MARK} índice rev ${json.rev}`);
+  async backupIndex(json) {
+    const buf = Buffer.from(JSON.stringify(json));
+    const envio = this.novoEnvio({ nome: INDEX_FILE_NAME, tamanho: buf.length });
+    for (let o = 0; o < buf.length; o += UP_PARTE) await envio.escrever(buf.subarray(o, o + UP_PARTE));
+    const { msgId } = await envio.concluir(`${CHANNEL_MARK} índice rev ${json.rev}`);
     try { await this.client.invoke(new Api.messages.UpdatePinnedMessage({ peer: this.peer, id: msgId, silent: true })); } catch {}
-    try { fs.unlinkSync(p); } catch {}
     return msgId;
   }
 

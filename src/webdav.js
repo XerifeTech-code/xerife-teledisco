@@ -25,21 +25,20 @@ class DriveServer {
    * @param {object} o
    * @param {import('./index-store').IndexStore} o.index
    * @param {object} o.storage  backend com uploadFile/readRange/deleteMessages
-   * @param {string} o.tmpDir   pasta para receber arquivos antes de enviar
+   * @param {string} [o.tmpDir] (não usado: o envio é direto, sem arquivo temporário)
    * @param {string} [o.token]  token Bearer exigido (rclone envia)
    */
   constructor({ index, storage, tmpDir, token, log, onActivity, ganchos }) {
     this.index = index;
     this.ganchos = ganchos || {}; // canalPara, aoCriarPasta, aoMover, antesDeApagar (pastas = canais)
     this.storage = storage;
-    this.tmpDir = tmpDir;
     this.token = token || null;
     this.log = log || (() => {});
     this.onActivity = onActivity || (() => {});
     this.server = null;
     this.port = 0;
+    this.carenciaApagar = 2 * 60 * 1000; // versão antiga de um arquivo substituído: apaga depois de 2 min
     this.active = new Map(); // id -> {type, name, done, total}
-    fs.mkdirSync(tmpDir, { recursive: true });
   }
 
   listen(port = 0) {
@@ -56,7 +55,7 @@ class DriveServer {
   close() { return new Promise((r) => (this.server ? this.server.close(() => r()) : r())); }
 
   _fail(res, e) {
-    const map = { ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EINVAL: 400 };
+    const map = { ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EACCES: 403, EINVAL: 400 };
     const code = map[e.code] || 500;
     if (code === 500) this.log('Erro:', e.stack || e.message);
     if (!res.headersSent) { res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' }); }
@@ -176,6 +175,10 @@ class DriveServer {
         status = 206;
       }
     }
+    if ((node.parts || []).some((x) => x.cx) && this.ganchos.podeAbrirCifrado && !this.ganchos.podeAbrirCifrado()) {
+      this.log('Arquivo cifrado sem a senha neste PC:', node.path, '(digite a senha em Opções > Criptografia)');
+      res.writeHead(403); return res.end('Arquivo cifrado: falta a senha de criptografia neste PC');
+    }
     const ext = path.extname(node.path).toLowerCase();
     const headers = {
       'Content-Type': MIME[ext] || 'application/octet-stream',
@@ -202,7 +205,7 @@ class DriveServer {
             if (aborted) break;
             t.done += buf.length;
             if (Date.now() - (t.aviso || 0) > 1000) { t.aviso = Date.now(); this.onActivity(); }
-            if (!res.write(buf)) await new Promise((r) => { res.once('drain', r); res.once('close', r); });
+            if (!res.write(buf)) await new Promise((r) => { const ok = () => { res.off('drain', ok); res.off('close', ok); r(); }; res.on('drain', ok); res.on('close', ok); });
           }
         }
         if (aborted) break;
@@ -222,75 +225,78 @@ class DriveServer {
     const existing = this.index.get(p);
     if (existing && existing.type === 'dir') { await this._readBody(req); res.writeHead(405); return res.end(); }
 
-    // 1) recebe o conteúdo em arquivos temporários, já dividido em partes < 2 GB
-    const id = crypto.randomBytes(6).toString('hex');
-    const files = [];
-    let total = 0, cur = null, curSize = 0;
-    const ends = [];
-    const openPart = () => { const f = path.join(this.tmpDir, `${id}.${files.length}.part`); files.push(f); cur = fs.createWriteStream(f); curSize = 0; };
-    const closePart = () => Promise.all([...ends, new Promise((r) => { if (!cur) return r(); cur.end(r); cur = null; })]);
-    const tRecv = this._track('recebendo', baseOf(p), Number(req.headers['content-length']) || 0);
-    try {
-      await new Promise((resolve, reject) => {
-        req.on('error', reject);
-        req.on('aborted', () => reject(new Error('Envio cancelado')));
-        req.on('data', (chunk) => {
-          let off = 0;
-          while (off < chunk.length) {
-            if (!cur) openPart();
-            const take = Math.min(chunk.length - off, PART_SIZE - curSize);
-            const slice = chunk.subarray(off, off + take);
-            if (!cur.write(slice)) { req.pause(); cur.once('drain', () => req.resume()); }
-            curSize += take; total += take; off += take; tRecv.done = total;
-            if (curSize >= PART_SIZE) { const w = cur; cur = null; ends.push(new Promise((r) => w.end(r))); }
-          }
-        });
-        req.on('end', resolve);
-      });
-      await closePart();
-    } catch (e) {
-      await closePart();
-      files.forEach((f) => fs.rm(f, { force: true }, () => {}));
-      this._untrack(tRecv);
-      throw e;
-    }
-    this._untrack(tRecv);
-
-    // 2) envia as partes para o canal
+    // Envio direto: o que chega da unidade vai na hora para o Telegram, sem passar por arquivo no disco.
+    // Arquivos acima de 1,9 GB viram várias mensagens (limite de 2 GB por arquivo do Telegram).
     const name = baseOf(p);
+    const cl = req.headers['content-length'];
+    const total = cl !== undefined && /^\d+$/.test(cl) ? Number(cl) : null;
+    const nPartes = total !== null ? Math.max(1, Math.ceil(total / PART_SIZE)) : null;
+    const chave = this.ganchos.chaveCifra ? this.ganchos.chaveCifra() : null;
     const parts = [];
-    const tUp = this._track('enviando', name, total);
-    let ref = null;
+    const t = this._track('enviando', name, total || 0);
+    let ref = null, envio = null, noEnvio = 0, enviadoAntes = 0;
     try {
       ref = this.ganchos.canalPara ? await this.ganchos.canalPara(p) : null;
-      let sent = 0;
-      for (let i = 0; i < files.length; i++) {
-        const st = fs.statSync(files[i]);
-        if (st.size === 0) continue;
-        const partName = files.length > 1 ? `${name}.parte${String(i + 1).padStart(3, '0')}` : name;
-        const caption = `📁 ${p}${files.length > 1 ? ` (parte ${i + 1}/${files.length})` : ''}`;
-        const r = await this.storage.uploadFile(files[i], partName, caption, (frac) => { tUp.done = sent + Math.round(frac * st.size); }, ref);
-        sent += st.size;
-        parts.push(ref ? { msgId: r.msgId, size: st.size, chat: ref, dono: true } : { msgId: r.msgId, size: st.size });
+      const abrir = () => {
+        const i = parts.length;
+        const tam = total !== null ? Math.min(PART_SIZE, total - i * PART_SIZE) : null;
+        const multi = nPartes === null ? null : nPartes > 1;
+        const nomeTg = chave ? `${crypto.randomBytes(8).toString('hex')}.tdc` : (multi || (multi === null && i > 0) ? `${name}.parte${String(i + 1).padStart(3, '0')}` : name);
+        envio = this.storage.novoEnvio({ nome: nomeTg, tamanho: tam, ref, cifrar: chave, onProgress: (n) => { t.done = enviadoAntes + n; if (Date.now() - (t.aviso || 0) > 1000) { t.aviso = Date.now(); this.onActivity(); } } });
+        noEnvio = 0;
+      };
+      const fechar = async () => {
+        const i = parts.length;
+        const caption = chave ? '🔒 Xerife TeleDisco (arquivo cifrado)' : `📁 ${p}${nPartes > 1 || (nPartes === null && i > 0) ? ` (parte ${i + 1}${nPartes ? '/' + nPartes : ''})` : ''}`;
+        const r = await envio.concluir(caption);
+        enviadoAntes += r.size;
+        const x = ref ? { msgId: r.msgId, size: r.size, chat: ref, dono: true } : { msgId: r.msgId, size: r.size };
+        if (r.cx) x.cx = r.cx;
+        parts.push(x);
+        envio = null;
+      };
+      let fim = false;
+      req.on('aborted', () => { fim = true; });
+      for await (let chunk of req) {
+        while (chunk.length) {
+          if (!envio) abrir();
+          const take = Math.min(chunk.length, PART_SIZE - noEnvio);
+          await envio.escrever(chunk.subarray(0, take));
+          noEnvio += take;
+          chunk = chunk.subarray(take);
+          if (noEnvio >= PART_SIZE) await fechar();
+        }
       }
+      if (fim || req.aborted) throw new Error('Envio cancelado');
+      if (envio && noEnvio > 0) await fechar();
+      const recebido = parts.reduce((a, x) => a + x.size, 0);
+      if (total !== null && recebido !== total) throw new Error(`Envio incompleto (${recebido} de ${total} bytes)`);
     } catch (e) {
+      if (envio) envio.cancelar();
       // desfaz o que já subiu
       if (parts.length) this.storage.deleteMessages(parts.map((x) => x.msgId), ref).catch(() => {});
+      this._untrack(t);
       throw e;
-    } finally {
-      this._untrack(tUp);
-      files.forEach((f) => fs.rm(f, { force: true }, () => {}));
     }
+    this._untrack(t);
 
-    // 3) grava no índice e apaga a versão antiga (se ninguém mais usa)
-    const old = this.index.putFile(p, { size: total, parts });
-    await this._deleteOrphans(old);
+    // grava no índice e apaga a versão antiga (se ninguém mais usa)
+    const size = parts.reduce((a, x) => a + x.size, 0);
+    const old = this.index.putFile(p, { size, parts });
+    const seg = Math.max((Date.now() - t.started) / 1000, 0.1);
+    this.log(`Enviado ao Telegram: ${p} (${(size / 1048576).toFixed(1).replace('.', ',')} MB em ${Math.round(seg)} s${chave ? ', cifrado' : ''})`);
+    await this._deleteOrphans(old, this.carenciaApagar);
     res.writeHead(existing ? 204 : 201);
     res.end();
   }
 
-  async _deleteOrphans(parts) {
+  /**
+   * Apaga do Telegram as mensagens que nenhum arquivo usa mais. Com 'carencia' (ms), espera antes:
+   * se alguém ainda está lendo a versão antiga (ou dois envios do mesmo arquivo se cruzaram), nada quebra.
+   */
+  async _deleteOrphans(parts, carencia) {
     if (!parts || !parts.length) return;
+    if (carencia) { const t = setTimeout(() => this._deleteOrphans(parts).catch(() => {}), carencia); if (t.unref) t.unref(); return; }
     const used = this.index.usedTags();
     // apaga só mensagens dos canais do TeleDisco (principal e pastas); conversas importadas nunca são apagadas
     const grupos = new Map();

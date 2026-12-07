@@ -2,6 +2,7 @@
 const { app, BrowserWindow, ipcMain, Tray, Menu, shell, safeStorage, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { Engine } = require('./src/engine');
 const { spawn } = require('child_process');
 const { winfspInstalled } = require('./src/mount');
@@ -20,7 +21,13 @@ const iconPath = path.join(__dirname, 'assets', 'icon.ico');
 const winfspMsi = app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'winfsp.msi') : path.join(__dirname, 'vendor', 'winfsp.msi');
 
 // ---------- Config com segredos cifrados (safeStorage / DPAPI do Windows) ----------
-const SECRET_KEYS = ['apiHash', 'session'];
+// Login salvo à prova de falhas:
+//  - segredos cifrados pelo Windows (DPAPI, só este usuário deste PC abre);
+//  - se o DPAPI não estiver disponível, cifra com uma chave local (AES-256-GCM) em vez de texto puro;
+//  - se a decifragem falhar uma vez, o valor original é mantido no arquivo (o login não se perde);
+//  - cópia de segurança (config.json.bak) usada se o config.json corromper (ex.: queda de energia).
+const SECRET_KEYS = ['apiHash', 'session', 'chaveCifra'];
+const naoLidos = {}; // segredos que não consegui decifrar: preservados como estavam
 // Registro em arquivo (dados\registro.log) — ajuda a entender problemas sem precisar de console.
 const arqRegistro = path.join(dataDir, 'registro.log');
 function registrar(line) {
@@ -31,28 +38,62 @@ function registrar(line) {
   try { fs.appendFileSync(arqRegistro, line + '\r\n'); } catch {}
 }
 
+function chaveLocal() {
+  const p = path.join(dataDir, 'chave-local.bin');
+  try { const k = fs.readFileSync(p); if (k.length === 32) return k; } catch {}
+  const k = crypto.randomBytes(32);
+  fs.writeFileSync(p, k);
+  return k;
+}
+function cifrarSegredo(v) {
+  if (safeStorage.isEncryptionAvailable()) return safeStorage.encryptString(v).toString('base64');
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', chaveLocal(), iv);
+  const d = Buffer.concat([c.update(v, 'utf8'), c.final()]);
+  return 'l1:' + Buffer.concat([iv, c.getAuthTag(), d]).toString('base64');
+}
+function decifrarSegredo(enc) {
+  if (enc.startsWith('l1:')) {
+    const b = Buffer.from(enc.slice(3), 'base64');
+    const d = crypto.createDecipheriv('aes-256-gcm', chaveLocal(), b.subarray(0, 12));
+    d.setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+  }
+  return safeStorage.decryptString(Buffer.from(enc, 'base64'));
+}
+
+function lerArquivoConfig() {
+  for (const f of [configFile, configFile + '.bak']) {
+    try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if (f !== configFile) registrar('config.json ilegível: usando a cópia de segurança'); return j; }
+    catch (e) { if (e.code !== 'ENOENT') registrar(`${path.basename(f)} ilegível: ${e.message}`); }
+  }
+  return {};
+}
+
 function loadConfig() {
-  let raw = {};
-  try { raw = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') registrar('config.json ilegível: ' + e.message); }
+  const raw = lerArquivoConfig();
   const cfg = { ...raw };
   registrar(`--- Iniciando v${app.getVersion()} (${app.isPackaged ? 'instalado' : 'dev'}) dados=${dataDir} cifra=${safeStorage.isEncryptionAvailable()}`);
   for (const k of SECRET_KEYS) {
     if (raw[k + 'Enc']) {
-      try { cfg[k] = safeStorage.decryptString(Buffer.from(raw[k + 'Enc'], 'base64')); registrar(`${k}: lido (${cfg[k].length})`); }
-      catch (e) { cfg[k] = ''; registrar(`${k}: NÃO consegui decifrar: ${e.message}`); }
+      try { cfg[k] = decifrarSegredo(raw[k + 'Enc']); registrar(`${k}: lido (${cfg[k].length})`); }
+      catch (e) { cfg[k] = ''; naoLidos[k] = raw[k + 'Enc']; registrar(`${k}: NÃO consegui decifrar (mantido no arquivo): ${e.message}`); }
       delete cfg[k + 'Enc'];
-    } else registrar(`${k}: ${raw[k] ? 'em texto' : 'não salvo'}`);
+    } else if (raw[k]) registrar(`${k}: em texto (será cifrado)`);
   }
   return cfg;
 }
 function saveConfig(cfg) {
   const out = { ...cfg };
   for (const k of SECRET_KEYS) {
-    if (out[k] && safeStorage.isEncryptionAvailable()) { out[k + 'Enc'] = safeStorage.encryptString(out[k]).toString('base64'); delete out[k]; }
+    if (out[k]) { out[k + 'Enc'] = cifrarSegredo(out[k]); delete naoLidos[k]; }
+    else if (naoLidos[k]) out[k + 'Enc'] = naoLidos[k]; // não apaga o que não consegui ler
+    delete out[k];
   }
+  const txt = JSON.stringify(out, null, 2);
   const tmp = configFile + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
+  fs.writeFileSync(tmp, txt);
   fs.renameSync(tmp, configFile);
+  try { fs.writeFileSync(configFile + '.bak', txt); } catch {}
 }
 
 let win = null;
@@ -142,7 +183,7 @@ async function doMount(letter) {
 async function quitApp() {
   const busy = engine && engine.server && [...engine.server.active.values()].some((a) => a.type === 'enviando' || a.type === 'recebendo');
   if (busy) {
-    const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Esperar', 'Sair mesmo assim'], defaultId: 0, cancelId: 0, title: 'Envio em andamento', message: 'Há arquivos sendo enviados ao Telegram. Se sair agora, eles serão reenviados na próxima vez que a unidade for montada.' });
+    const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Esperar', 'Sair mesmo assim'], defaultId: 0, cancelId: 0, title: 'Envio em andamento', message: 'Há arquivos sendo enviados ao Telegram agora. Se sair, essas cópias são interrompidas e o Windows avisa que não terminaram: é só copiar de novo depois.' });
     if (r.response === 0) return;
   }
   quitting = true;
@@ -230,13 +271,37 @@ ipcMain.handle('opcoes', wrap(() => ({
   autoStart: app.getLoginItemSettings().openAtLogin,
   cacheSizeGB: config.cacheSizeGB || 10,
   miniaturas: config.miniaturas !== false,
+  modoEnvio: config.modoEnvio === 'cache' ? 'cache' : 'direto',
+  cachePreviasMB: engine._limitePrevias(),
+  pastaCache: engine._pastaCache(),
+  pastaCachePadrao: !config.pastaCache,
   portable: !!portableDir,
 })));
-ipcMain.handle('salvarOpcoes', wrap((o) => {
+ipcMain.handle('salvarOpcoes', wrap(async (o) => {
   if ('autoMount' in o) config.autoMount = !!o.autoMount;
   if ('cacheSizeGB' in o) engine.setCacheSize(o.cacheSizeGB);
   if ('miniaturas' in o) engine.setMiniaturas(o.miniaturas);
   if ('autoStart' in o) app.setLoginItemSettings({ openAtLogin: !!o.autoStart, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: ['--oculto'] });
   saveConfig(config);
+  const remontar = engine.setOpcoesCache({ modoEnvio: o.modoEnvio, cachePreviasMB: o.cachePreviasMB, pastaCache: o.pastaCache });
+  if (remontar) {
+    const ocupado = engine.server && [...engine.server.active.values()].some((a) => a.type === 'enviando');
+    if (ocupado) return { remontar: 'depois' };
+    const L = engine.mounter.letter;
+    await engine.unmount();
+    await doMount(L);
+    return { remontar: 'feito' };
+  }
   return true;
 }));
+ipcMain.handle('escolherPastaCache', wrap(async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Pasta do cache do TeleDisco', properties: ['openDirectory', 'createDirectory'], defaultPath: engine._pastaCache() });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const p = r.filePaths[0];
+  if (engine.mounter.letter && p.toUpperCase().startsWith(engine.mounter.letter + ':')) throw new Error('O cache não pode ficar dentro da própria unidade do TeleDisco.');
+  return path.join(p, 'TeleDisco-cache');
+}));
+ipcMain.handle('cifraLigar', wrap((senha) => engine.ligarCifra(senha)));
+ipcMain.handle('cifraDesligar', wrap(() => engine.desligarCifra()));
+ipcMain.handle('cifraDesbloquear', wrap((senha) => engine.desbloquearCifra(senha)));
+ipcMain.handle('cifraTrocar', wrap((atual, nova) => engine.trocarSenhaCifra(atual, nova)));
