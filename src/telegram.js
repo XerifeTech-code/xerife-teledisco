@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const bigInt = require('big-integer');
 const { TelegramClient, Api } = require('telegram');
+const { MTProtoSender } = require('telegram/network');
 const { StringSession } = require('telegram/sessions');
 const { CustomFile } = require('telegram/client/uploads');
 const { computeCheck } = require('telegram/Password');
@@ -16,10 +17,11 @@ const CHANNEL_TITLE = 'Xerife TeleDisco';
 const CHANNEL_MARK = '#teledisco-v1';
 const INDEX_FILE_NAME = 'teledisco-indice.json';
 const CHUNK = 1024 * 1024; // 1 MiB por requisição (máximo do upload.GetFile)
-const PARALLEL = 4;
+const PARALLEL = 8;
 const UP_PARTE = 512 * 1024;            // tamanho de cada pedaço enviado (máximo do Telegram)
 const UP_GRANDE = 10 * 1024 * 1024;     // acima disso o Telegram exige o envio "grande"
-const UP_PARALELO = 6;                  // pedaços enviados ao mesmo tempo
+const UP_PARALELO = 16;                 // pedaços enviados ao mesmo tempo
+const POOL_CONNS = 4;                   // conexões TCP MTProto paralelas por DC para arquivos grandes
 
 /** Onde ficam os recursos (ícones) de um .exe/.dll: lê o cabeçalho PE do 1º trecho. */
 function regiaoIconesPE(buf) {
@@ -46,6 +48,7 @@ class TelegramStorage {
     this.apiId = Number(apiId);
     this.apiHash = String(apiHash);
     this.log = log || (() => {});
+    this._pool = new Map(); // `${dcId}:${slot}` -> Promise<MTProtoSender>
     this.client = new TelegramClient(new StringSession(session || ''), this.apiId, this.apiHash, {
       connectionRetries: 10,
       autoReconnect: true,
@@ -235,7 +238,7 @@ class TelegramStorage {
           if (cancelado) throw new Error('Envio cancelado');
           let sender;
           try {
-            sender = await tg.client.getSender(tg.client.session.dcId);
+            sender = await tg._getPoolSender(tg.client.session.dcId, grande ? (i % POOL_CONNS) : 0);
             await sender.send(grande
               ? new Api.upload.SaveBigFilePart({ fileId, filePart: i, fileTotalParts: total, bytes })
               : new Api.upload.SaveFilePart({ fileId, filePart: i, bytes }));
@@ -303,10 +306,21 @@ class TelegramStorage {
         if (!recebido) throw new Error('Arquivo vazio não vai para o Telegram');
         const arq = grande ? new Api.InputFileBig({ id: fileId, parts: partes, name: nome }) : new Api.InputFile({ id: fileId, parts: partes, name: nome, md5Checksum: '' });
         const ref2 = ref || null;
-        const msg = await tg.client.sendFile(ref2 ? tg._peerDe(ref2) : tg.peer, {
-          file: arq, caption: (caption || '').slice(0, 1000), forceDocument: true,
-          attributes: [new Api.DocumentAttributeFilename({ fileName: nome })],
-        });
+        let msg;
+        for (let t = 0; ; t++) {
+          if (cancelado) throw new Error('Envio cancelado');
+          try {
+            msg = await tg.client.sendFile(ref2 ? tg._peerDe(ref2) : tg.peer, {
+              file: arq, caption: (caption || '').slice(0, 1000), forceDocument: true,
+              attributes: [new Api.DocumentAttributeFilename({ fileName: nome })],
+            });
+            break;
+          } catch (e) {
+            if (e.seconds) { await new Promise((r) => setTimeout(r, Math.min(e.seconds, 120) * 1000)); continue; }
+            if (t < 8) { await new Promise((r) => setTimeout(r, 1500 * (t + 1))); continue; }
+            throw e;
+          }
+        }
         tg._msgCache.set((ref2 ? `${ref2.type}${ref2.id || ''}` : 'tdc') + ':' + msg.id, { msg, at: Date.now() });
         return cif ? { msgId: msg.id, size: recebido, cx: cif.iv } : { msgId: msg.id, size: recebido };
       },
@@ -436,7 +450,7 @@ class TelegramStorage {
         const msg = await this._message(part, attempt > 0 && state.refRefresh);
         const { dcId: dcDoc, loc } = this._localizacao(msg, part);
         const dcId = state.dcId || dcDoc;
-        const sender = await this.client.getSender(dcId);
+        const sender = await this._getPoolSender(dcId, Math.floor(offset / CHUNK) % POOL_CONNS);
         const r = await this.client.invokeWithSender(new Api.upload.GetFile({
           location: loc,
           offset: bigInt(offset),
@@ -647,7 +661,50 @@ class TelegramStorage {
     return { msgId: best.id, data };
   }
 
-  async disconnect() { try { await this.client.disconnect(); } catch {} }
+  async _getPoolSender(dcId, slot) {
+    if (!slot || !this.client || !this.client.session) return this.client.getSender(dcId);
+    const key = `${dcId}:${slot}`;
+    let prom = this._pool.get(key);
+    if (!prom) {
+      const c = this.client;
+      prom = (async () => {
+        const s = new MTProtoSender(c.session.getAuthKey(dcId), {
+          logger: c._log,
+          dcId,
+          retries: c._connectionRetries,
+          delay: c._retryDelay,
+          autoReconnect: c._autoReconnect,
+          connectTimeout: c._timeout,
+          authKeyCallback: c._authKeyCallback.bind(c),
+          isMainSender: false,
+          onConnectionBreak: () => { this._pool.delete(key); },
+          client: c,
+          securityChecks: c._securityChecks,
+          reconnectRetries: c._reconnectRetries,
+        });
+        await c._connectSender(s, dcId);
+        return s;
+      })().catch((e) => { this._pool.delete(key); throw e; });
+      this._pool.set(key, prom);
+    }
+    try {
+      const s = await prom;
+      if (!s || !s.isConnected()) {
+        this._pool.delete(key);
+        return this.client.getSender(dcId);
+      }
+      return s;
+    } catch {
+      this._pool.delete(key);
+      return this.client.getSender(dcId);
+    }
+  }
+
+  async disconnect() {
+    for (const p of this._pool.values()) { try { const s = await p; await s.disconnect(); } catch {} }
+    this._pool.clear();
+    try { await this.client.disconnect(); } catch {}
+  }
 }
 
 function maiorFoto(ph) {
