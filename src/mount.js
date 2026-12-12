@@ -95,16 +95,17 @@ class Mounter {
       `--webdav-bearer-token=${token}`,
       '--webdav-vendor=other',
       // Padrão: envio direto (cache desligado). A cópia do Windows vai direto para o Telegram, sem gravar
-      // nada no disco local. "Com cache" (opção) guarda cópias no disco e permite editar arquivos na unidade.
-      ...(comCache ? ['--vfs-cache-mode=full', `--vfs-cache-max-size=${cacheSizeGB || 10}G`, '--vfs-cache-max-age=168h', '--vfs-write-back=3s'] : ['--vfs-cache-mode=off']),
+      // nada no disco local. "Com cache" (opção) guarda cópias no disco e permite editar arquivos grandes na unidade.
+      ...(comCache ? ['--vfs-cache-mode=full', `--vfs-cache-max-size=${cacheSizeGB || 10}G`, '--vfs-cache-max-age=30m', '--vfs-cache-poll-interval=30s', '--vfs-write-back=5s', '--vfs-read-ahead=64M'] : ['--vfs-cache-mode=off']),
       '--vfs-read-chunk-size=16M',
       '--vfs-read-chunk-size-limit=256M',
       '--buffer-size=1M', // ícones/miniaturas leem pouco: não puxar 16 MB adiantados de cada arquivo
       '--dir-cache-time=10s',
       '--poll-interval=0',
-      '--timeout=2h',
+      '--timeout=6h',
       '--contimeout=30s',
-      '--low-level-retries=20',
+      '--retries=10',
+      '--low-level-retries=30',
       '--transfers=2',
       `--cache-dir=${this.cacheDir}`,
       `--volname=${label || 'TeleDisco'}`,
