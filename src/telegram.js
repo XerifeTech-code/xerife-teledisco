@@ -6,6 +6,7 @@ const path = require('path');
 const bigInt = require('big-integer');
 const { TelegramClient, Api } = require('telegram');
 const { MTProtoSender } = require('telegram/network');
+const { LAYER } = require('telegram/tl/AllTLObjects');
 const { StringSession } = require('telegram/sessions');
 const { CustomFile } = require('telegram/client/uploads');
 const { computeCheck } = require('telegram/Password');
@@ -450,7 +451,7 @@ class TelegramStorage {
         const msg = await this._message(part, attempt > 0 && state.refRefresh);
         const { dcId: dcDoc, loc } = this._localizacao(msg, part);
         const dcId = state.dcId || dcDoc;
-        const sender = await this._getPoolSender(dcId, Math.floor(offset / CHUNK) % POOL_CONNS);
+        const sender = await this._getPoolSender(dcId, attempt >= 2 ? 0 : (Math.floor(offset / CHUNK) % POOL_CONNS));
         const r = await this.client.invokeWithSender(new Api.upload.GetFile({
           location: loc,
           offset: bigInt(offset),
@@ -683,6 +684,20 @@ class TelegramStorage {
           reconnectRetries: c._reconnectRetries,
         });
         await c._connectSender(s, dcId);
+        if (c.session.dcId === dcId && c._initRequest) {
+          const init = new Api.InitConnection({
+            apiId: c.apiId,
+            deviceModel: c._initRequest.deviceModel,
+            systemVersion: c._initRequest.systemVersion,
+            appVersion: c._initRequest.appVersion,
+            systemLangCode: c._initRequest.systemLangCode,
+            langPack: c._initRequest.langPack,
+            langCode: c._initRequest.langCode,
+            query: new Api.help.GetConfig(),
+          });
+          await s.send(new Api.InvokeWithLayer({ layer: LAYER, query: init }));
+          s._authenticated = true;
+        }
         return s;
       })().catch((e) => { this._pool.delete(key); throw e; });
       this._pool.set(key, prom);
